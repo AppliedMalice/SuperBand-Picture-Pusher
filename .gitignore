@@ -1,0 +1,9 @@
+# local reconnect cache (contains your badge's address handle)
+.badge_cache.json
+# python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+# os
+.DS_Store
