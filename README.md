@@ -251,7 +251,7 @@ Builders live in `jlbadge/baji27.py`, verified byte-exact against the app logs.
 - `localupload.py` — the uploader (CLI): `info|image|video|batch|replay`.
 - `mkvideo.py` — MJPEG AVI builder (no ffmpeg).
 - `jlbadge/baji27.py` — verified `0x27` theme-OTA builders + notification decoder.
-- `requirements.txt`, `LICENSE` (MIT).
+- `requirements.txt`, `LICENSE` (Apache 2.0).
 - `.badge_cache.json` *(created at runtime, git-ignored)* — cached
   `MAC → BLE handle` for fast reconnect.
 
