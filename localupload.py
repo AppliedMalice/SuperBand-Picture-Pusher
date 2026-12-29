@@ -334,6 +334,8 @@ async def init_session(link):
                     watch_id = ids[0]
             if (ft, sub) == (32, 0x02):
                 disp = b27.parse_display_size(p)
+            if (ft, sub) == (26, 0x0c) and p:      # model string, e.g. 04 'BJ-1'
+                link.model = p[1:1 + p[0]].decode("ascii", "ignore") or None
             if (ft, sub) == (32, 0x04) and 0 < len(p) <= 8:
                 free = int.from_bytes(p, "big")    # free storage in bytes
         await asyncio.sleep(0.05)
@@ -377,7 +379,7 @@ async def do_upload(link, file_bytes, file_type, watch_id, free=None):
     await link.send(b27.theme_start_file(watch_id, file_type, total))
     sent = 0
     while True:
-        code = await link.wait_status(timeout=12.0)
+        code = await link.wait_status(timeout=20.0)
         if code is None:
             log.error("timeout waiting for status (sent=%d/%d)", sent, nchunks)
             return False
