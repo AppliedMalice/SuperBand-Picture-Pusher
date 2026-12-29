@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Fully-local image/video uploader for the BG02 e-badge.
+Fully-local image/video uploader for JieLi "SuperBand" e-badges (BG02, BJ-1).
 
 NO manufacturer app, NO server, NO cloud. Everything is reconstructed from the
 captured BajiProtocol traffic (SuperBand v2.1.25) and the decompiled gh3/qm2.
@@ -20,7 +20,7 @@ Flow (exactly as the app does it):
 Usage:
   localupload.py info                          # query device + dial list only
   localupload.py image  <path.jpg|png|...>     # encode to 240x240 JPEG + upload
-  localupload.py video  <path.avi>             # upload a 240x240 mjpeg AVI
+  localupload.py video  <path.avi|path.gif>    # upload an mjpeg AVI (a GIF is converted)
   localupload.py batch  <folder>               # slideshow: cycle a folder of images (as video)
   localupload.py replay <file> <image|video>   # send bytes verbatim (no re-encode)
 Options:
@@ -33,6 +33,8 @@ Options:
   --raw         send the file bytes unchanged (image mode; skips resize/crop)
   --mac M       target a specific badge by MAC (XX:XX:..); also via $BADGE_MAC.
                 If unset, the strongest SuperBand badge in range is used.
+  --name N      badge advert name to look for (default: any of NAME_FILTERS,
+                i.e. BG02 or BJ-1)
   --mtu N       ATT write chunk size (default 180; auto-clamped to MTU)
   --wr          use write-with-response
   -v            verbose
@@ -50,7 +52,7 @@ CHAN4_UUID = "7e400004-b5a3-f393-e0a9-e50e24dcca9d"
 # Optional target MAC. Leave unset to use the strongest SuperBand badge found.
 # Set via `--mac XX:XX:XX:XX:XX:XX` or the BADGE_MAC environment variable.
 EXPECT_MAC = (os.environ.get("BADGE_MAC") or "").strip() or None
-NAME_FILTER = "BG02"
+NAME_FILTERS = ("BG02", "BJ-1")   # known SuperBand badge advert names
 CACHE = os.path.join(os.path.dirname(__file__), ".badge_cache.json")
 log = logging.getLogger("localupload")
 
@@ -155,6 +157,34 @@ def build_slideshow(folder, w, h, secs=3.0, fps=3, quality=80, fit="crop", circl
     return mkvideo.build_avi(frames, fps=fps), len(paths), len(frames)
 
 
+
+def gif_to_avi(path, w, h, quality=85, fit="crop"):
+    """Convert an animated GIF into an MJPEG AVI at the badge's display size.
+    Keeps every frame and derives the frame rate from the GIF's frame delays."""
+    import mkvideo
+    from PIL import Image, ImageSequence
+    mkvideo.W, mkvideo.H = w, h
+    frames, durs = [], []
+    for f in ImageSequence.Iterator(Image.open(path)):
+        f = f.convert("RGBA")
+        bg = Image.new("RGB", f.size, (0, 0, 0))
+        bg.paste(f, mask=f.split()[3])
+        if fit == "pad":
+            bg.thumbnail((w, h), Image.LANCZOS)
+            canvas = Image.new("RGB", (w, h), (0, 0, 0))
+            canvas.paste(bg, ((w - bg.width) // 2, (h - bg.height) // 2))
+            bg = canvas
+        else:
+            s = min(bg.size)
+            l, t = (bg.width - s) // 2, (bg.height - s) // 2
+            bg = bg.crop((l, t, l + s, t + s)).resize((w, h), Image.LANCZOS)
+        buf = io.BytesIO()
+        bg.save(buf, "JPEG", quality=quality)
+        frames.append(buf.getvalue())
+        durs.append(f.info.get("duration", 100) or 100)
+    fps = max(1, round(1000 / (sum(durs) / len(durs))))
+    return mkvideo.build_avi(frames, fps=fps), len(frames), fps
+
 class BajiLink:
     def __init__(self, client, mtu_chunk=180, verbose=False):
         self.c = client
@@ -216,7 +246,7 @@ class BajiLink:
         return int.from_bytes(p[-4:], "big") if len(p) >= 4 else None
 
 
-async def find_device(mtu, verbose, expect_mac=None):
+async def find_device(mtu, verbose, expect_mac=None, names=NAME_FILTERS):
     """Find a SuperBand badge. If expect_mac is given (XX:XX:..), connect only to
     the one whose device-reported MAC matches; otherwise take the strongest
     `BG02`/SuperBand advert that answers and use its reported MAC."""
@@ -230,7 +260,7 @@ async def find_device(mtu, verbose, expect_mac=None):
     cands = []
     for addr, (d, adv) in found.items():
         nm = adv.local_name or d.name or ""
-        if NAME_FILTER.lower() in (nm or "").lower():
+        if any(n.lower() in nm.lower() for n in names):
             cands.append((adv.rssi or -999, d, nm))
     cands.sort(key=lambda x: -x[0])
     # try the cached handle first (only meaningful when a MAC was specified)
@@ -283,9 +313,10 @@ async def find_device(mtu, verbose, expect_mac=None):
 
 async def init_session(link):
     """Replicate the app's connect->pre-START handshake, acking each device
-    response exactly as the app does. Returns (watch_id, display_size)."""
+    response exactly as the app does. Returns (watch_id, display_size, free_bytes)."""
     watch_id = None
     disp = None
+    free = None
     for name, frame in INIT_FIXED:
         await link.send(frame)
         await asyncio.sleep(0.12)
@@ -303,8 +334,10 @@ async def init_session(link):
                     watch_id = ids[0]
             if (ft, sub) == (32, 0x02):
                 disp = b27.parse_display_size(p)
+            if (ft, sub) == (32, 0x04) and 0 < len(p) <= 8:
+                free = int.from_bytes(p, "big")    # free storage in bytes
         await asyncio.sleep(0.05)
-    return watch_id, disp
+    return watch_id, disp, free
 
 
 async def get_watch_id(link):
@@ -328,9 +361,14 @@ async def get_display_size(link):
     return None, None
 
 
-async def do_upload(link, file_bytes, file_type, watch_id):
+async def do_upload(link, file_bytes, file_type, watch_id, free=None):
     blob = b27.build_blob(file_bytes)
     total = len(blob)
+    if free is not None and total > free:
+        log.error("file does not fit: %d B (%.0f KB) but the badge reports only %d B "
+                  "(%.0f KB) free. Use a smaller file (e.g. lower --quality).",
+                  total, total / 1024, free, free / 1024)
+        return False
     nchunks = (total + b27.CHUNK - 1) // b27.CHUNK
     log.info("blob=%dB (header4 + file %dB) -> %d chunks of %d; watchId=%d fileType=%d",
              total, len(file_bytes), nchunks, b27.CHUNK, watch_id, file_type)
@@ -387,18 +425,22 @@ async def run():
     circle = "--circle" in sys.argv
     raw = "--raw" in sys.argv
     target_mac = opt("--mac", EXPECT_MAC, str)   # None => strongest SuperBand badge
+    name = opt("--name", None, str)              # e.g. --name BJ-1
+    names = (name,) if name else NAME_FILTERS
 
     if "--wr" in sys.argv:
         BajiLink.RESPONSE = True
         print("(using write-WITH-response)")
-    client, link = await find_device(mtu, verbose, target_mac)
+    client, link = await find_device(mtu, verbose, target_mac, names)
     if client is None:
         print("could not find/confirm a SuperBand badge" +
               (f" ({target_mac})" if target_mac else "")); return
     try:
         # full faithful handshake (acks device responses) -> primes upgrade mode
-        wid, size = await init_session(link)
+        wid, size, free = await init_session(link)
         print(f"display size: {size}")
+        if free is not None:
+            print(f"free space: {free} B ({free / 1024:.0f} KB)")
         print(f"watch/dial id: {wid}")
         if wid is None:
             wid = b27.DEFAULT_WATCH_ID
@@ -413,25 +455,29 @@ async def run():
             data = open(path, "rb").read()
             ft = b27.FILETYPE_VIDEO if kind == "video" else b27.FILETYPE_IMAGE
             print(f"REPLAY {path} ({len(data)}B) as {kind}")
-            ok = await do_upload(link, data, ft, wid)
+            ok = await do_upload(link, data, ft, wid, free)
         elif mode == "image":
             path = args[1]
             data = open(path, "rb").read() if raw else encode_image(path, w, h, quality, fit, circle)
             how = "raw" if raw else f"{fit}{'+circle' if circle else ''} {w}x{h} jpeg q{quality}"
             print(f"IMAGE {path} -> {len(data)}B ({how})")
-            ok = await do_upload(link, data, b27.FILETYPE_IMAGE, wid)
+            ok = await do_upload(link, data, b27.FILETYPE_IMAGE, wid, free)
         elif mode == "batch":
             folder = args[1]
             data, nimg, nfr = build_slideshow(folder, w, h, secs=secs, fps=fps_v,
                                               quality=quality, fit=fit, circle=circle)
             print(f"BATCH {folder}: {nimg} images -> {nfr}-frame slideshow AVI {len(data)}B "
                   f"({secs}s each @ {fps_v}fps)")
-            ok = await do_upload(link, data, b27.FILETYPE_VIDEO, wid)
+            ok = await do_upload(link, data, b27.FILETYPE_VIDEO, wid, free)
         elif mode == "video":
             path = args[1]
-            data = open(path, "rb").read()   # video must be a 240x240 mjpeg AVI
-            print(f"VIDEO {path} -> {len(data)}B (raw)")
-            ok = await do_upload(link, data, b27.FILETYPE_VIDEO, wid)
+            if path.lower().endswith(".gif"):
+                data, nfr, gfps = gif_to_avi(path, w, h, quality, fit)
+                print(f"VIDEO {path} -> GIF converted: {nfr} frames @ {gfps}fps, {w}x{h}, {len(data)}B")
+            else:
+                data = open(path, "rb").read()   # mjpeg AVI at the display size
+                print(f"VIDEO {path} -> {len(data)}B (raw)")
+            ok = await do_upload(link, data, b27.FILETYPE_VIDEO, wid, free)
         else:
             print("unknown mode", mode); return
 

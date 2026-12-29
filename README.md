@@ -32,6 +32,7 @@ vendor-side names are **Shenzhen Well Fitness Management Technology** (app) and
 ### What's supported
 
 - **Verified:** the **BG02** round badge (240×240).
+- **Verified:** the **BJ-1** round badge (**360×360**, model string `04424a2d31` = "BJ-1", dial id `5538`). Images and MJPEG video upload with the same protocol; the tool reads the 360×360 size from the device.
 - **Likely (untested):** other JieLi badges driven by the **SuperBand** app that
   speak the same **0x27 "theme-OTA"** protocol (funcType 31). The tool is built
   to adapt rather than assume BG02:
@@ -132,6 +133,7 @@ $PY localupload.py image  photo.jpg           # auto-crop to 240x240 + upload
 $PY localupload.py image  photo.jpg --circle  # + black round corners
 $PY localupload.py image  wide.png --fit pad  # letterbox instead of crop
 $PY localupload.py video  clip.avi            # upload a 240x240 mjpeg AVI
+$PY localupload.py video  anim.gif            # convert a GIF to mjpeg AVI at the display size + upload
 $PY localupload.py batch  ./my_photos         # slideshow of a folder (as video)
 $PY localupload.py replay file.jpg image      # send bytes verbatim (no encode)
 ```
@@ -146,6 +148,7 @@ $PY localupload.py replay file.jpg image      # send bytes verbatim (no encode)
 --raw         image mode: send file unchanged (must already be 240x240 JPEG)
 --mac M       target a specific badge by MAC (XX:XX:..); also via $BADGE_MAC.
               If unset, the strongest SuperBand badge in range is used.
+--name N      badge advert name to scan for (default: BG02 or BJ-1)
 --mtu N       ATT write chunk size (default 180; auto-clamped to negotiated MTU)
 --wr          use write-with-response
 -v            verbose (prints every decoded BLE reply)
@@ -196,7 +199,8 @@ open("out.avi","wb").write(mkvideo.build_avi(frames, fps=3))
 
 | Symptom | Cause / fix |
 |---|---|
-| `could not find/confirm badge` | Badge asleep or out of range. Wake it; it must advertise as `BG02`. |
+| `could not find/confirm badge` | Badge asleep or out of range. Wake it; it must advertise as `BG02` or `BJ-1` (or pass `--name <advert name>` for another model). |
+| `file does not fit` / odd `unexpected responseCode` after START | The badge is out of storage. `info` prints the free space it reports (funcType 32/sub 4). Use a smaller file. |
 | `device error responseCode=4` after START | A second BLE connection (usually the phone). Phone Bluetooth off; power-cycle the badge to drop a stuck link. |
 | Upload says SUCCESS but nothing shows | Watch a full rotation — the custom slot is one entry among stock images. Power-cycle if still not visible. |
 | Photo looks squished / oval | You used `--fit stretch`; use the default `--fit crop` or `--fit pad`. |
