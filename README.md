@@ -106,6 +106,9 @@ make sure the adapter is up (`bluetoothctl power on`).
 ### Windows
 `pip install bleak pillow` works too (bleak uses WinRT; Windows 10 1709+).
 
+Optional: To let Badge Studio (`gui.py`) read MP4 files and audio, run
+`pip install imageio-ffmpeg` or add `ffmpeg` to your PATH.
+
 No root, no Android phone, and no BLE sniffer are needed to **run** the tool —
 a phone was only used once to capture the protocol during development.
 
@@ -157,6 +160,18 @@ $PY localupload.py replay file.jpg image      # send bytes verbatim (no encode)
 First connect takes ~6 s (BLE scan); the badge's address handle is then cached
 in `.badge_cache.json` for faster reconnects. The tool always re-confirms it is
 the right badge by reading its MAC over the air before writing anything.
+
+### Badge Studio (`gui.py`)
+
+To convert videos (including their audio), trim them, adjust framing, and
+preview the result before uploading, use **Badge Studio**, the desktop
+application:
+
+```bash
+$PY gui.py
+```
+
+For a complete description of its features, see **[GUI.md](GUI.md)**.
 
 ---
 
@@ -253,6 +268,8 @@ Builders live in `jlbadge/baji27.py`, verified byte-exact against the app logs.
 ## 10. Files
 
 - `localupload.py` — the uploader (CLI): `info|image|video|batch|replay`.
+- `gui.py` — Badge Studio, the desktop application (see [GUI.md](GUI.md)).
+- `GUI.md` — the Badge Studio user guide.
 - `mkvideo.py` — MJPEG AVI builder (no ffmpeg).
 - `jlbadge/baji27.py` — verified `0x27` theme-OTA builders + notification decoder.
 - `requirements.txt`, `LICENSE` (Apache 2.0).

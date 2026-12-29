@@ -364,7 +364,7 @@ class Busy(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("SuperBand Badge Uploader")
+        self.title("SuperBand Badge Studio")
         self.resizable(False, False)
         self.q = queue.Queue()
         self.busy = False
